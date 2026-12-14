@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Cloup · наблюдение</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#000;color:#eee;font:15px/1.4 Roboto,system-ui,sans-serif;padding:0 16px 40px}
+.wrap{max-width:760px;margin:0 auto}
+header{display:flex;align-items:center;gap:12px;padding:18px 0 10px}
+h1{font-size:22px;margin:0;flex:1}
+h2{font-size:16px;margin:24px 0 10px;color:#bbb}
+.dot{width:10px;height:10px;border-radius:50%;background:#e5484d}
+.dot.live{background:#3dd68c;animation:pulse 1.6s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 7px #3dd68c00}0%,100%{box-shadow:0 0 0 0 #3dd68c88}}
+#note{color:#999;font-size:13px;min-height:18px;overflow-wrap:anywhere}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
+.tile,.chat,.event{background:#101010;border:1px solid #232323;border-radius:16px;padding:12px 14px;overflow-wrap:anywhere}
+.tile b{display:block;font-size:22px}.tile span,small{color:#8a8a8a;font-size:13px}
+.chat,.event{margin-bottom:8px}
+.filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.filters button{font:inherit;color:#eee;background:none;border:1px solid #333;border-radius:30px;padding:7px 15px;cursor:pointer;transition:background .2s,transform .1s}
+.filters button:active{transform:scale(.95)}
+.filters button.on{background:#fff;color:#000}
+.event{border-left:3px solid #666}
+.event.k-answer{border-left-color:#3dd68c}.event.k-bot{border-left-color:#52a9ff}
+.event.k-self{border-left-color:#f5c451}.event.k-problem{border-left-color:#e5484d}
+.event.new{animation:in .45s ease both}
+@keyframes in{from{opacity:0;transform:translateY(-10px)}}
+.event p{margin:6px 0 0;white-space:pre-wrap}
+.ask{color:#999;border-left:2px solid #333;padding-left:8px}
+.head{display:flex;justify-content:space-between;gap:10px;font-size:13px;color:#8a8a8a}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header><i class="dot" id="dot"></i><h1>Что делает Cloup</h1></header>
+<div id="note">Загружаю…</div>
+<div id="body" hidden>
+<div class="tiles" id="tiles"></div>
+<h2>Чаты</h2><div id="chats"></div>
+<h2>Лента действий</h2><div class="filters" id="filters"></div><div id="feed"></div>
+</div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const make = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text ?? ""; if (cls) e.className = cls; return e; };
+const store = {get() { try { return localStorage.getItem("panelKey"); } catch (e) { return null; } }, set(v) { try { localStorage.setItem("panelKey", v); } catch (e) {} }};
+const fromLink = new URLSearchParams(location.hash.slice(1)).get("k");
+if (fromLink) { store.set(fromLink); history.replaceState(null, "", location.pathname); }
+let key = fromLink || store.get(), filter = "all", data = null, newest = 0, timer = null;
+const KINDS = {"ответ": ["answer", "Ответил"], "боту": ["bot", "Боту"], "ждёт": ["bot", "Ждёт с ботом"],
+  "сам": ["self", "Сам написал"], "напоминание": ["self", "Напоминание"], "проблема": ["problem", "Проблема"]};
+const FILTERS = [["all", "Все"], ["answer", "Ответы"], ["bot", "Боты"], ["self", "Сам"], ["problem", "Проблемы"]];
+const STYLES = {soft: "добрый", roast: "дерзкий", mat: "с матом"};
+const time = at => new Date(at * 1000).toLocaleTimeString("ru-RU");
+const span = s => s < 3600 ? Math.floor(s / 60) + " мин" : s < 86400 ? Math.floor(s / 3600) + " ч" : Math.floor(s / 86400) + " дн";
+
+function drawFilters() {
+  $("filters").replaceChildren(...FILTERS.map(([value, label]) => {
+    const b = make("button", label, value === filter ? "on" : "");
+    b.onclick = () => { filter = value; drawFilters(); drawFeed(newest); };
+    return b;
+  }));
+}
+function drawFeed(seen) {
+  const list = data.events.filter(e => filter === "all" || (KINDS[e.kind] || [])[0] === filter);
+  $("feed").replaceChildren(...(list.length ? list.map(e => {
+    const [cls, label] = KINDS[e.kind] || ["self", e.kind];
+    const card = make("div", "", "event k-" + cls + (seen && e.id > seen ? " new" : ""));
+    const head = make("div", "", "head");
+    head.append(make("span", [label, e.chat, e.who].filter(Boolean).join(" · ")), make("span", time(e.at)));
+    card.append(head);
+    if (e.ask) card.append(make("p", e.ask, "ask"));
+    card.append(make("p", e.text));
+    return card;
+  }) : [make("small", "Пока пусто.")]));
+}
+function draw() {
+  const c = data.counts;
+  const tiles = [["Ответил", c["ответ"] || 0], ["Ботам", c["боту"] || 0], ["Сам написал", (c["сам"] || 0) + (c["напоминание"] || 0)],
+    ["Проблем", c["проблема"] || 0], ["Работает", span(data.now - data.started)], ["Версия", data.version]];
+  $("tiles").replaceChildren(...tiles.map(([label, value]) => {
+    const t = make("div", "", "tile"); t.append(make("b", value), make("span", label)); return t;
+  }));
+  $("chats").replaceChildren(...(data.chats.length ? data.chats.map(chat => {
+    const card = make("div", "", "chat");
+    card.append(make("div", chat.title));
+    const facts = ["режим: " + (STYLES[chat.style] || chat.style), chat.talk ? "пишет первым" : "первым не пишет"];
+    if (chat.group) facts.push("сообщений в памяти: " + chat.seen);
+    if (chat.bots.length) facts.push("боты: " + chat.bots.join(", "));
+    if (chat.last) facts.push("люди писали " + span(data.now - chat.last) + " назад");
+    card.append(make("small", facts.join(" · ")));
+    return card;
+  }) : [make("small", "Бот ещё никого не видел после запуска.")]));
+  const top = data.events.length ? data.events[0].id : 0;
+  if (top !== newest || !$("feed").children.length) { drawFeed(newest); newest = top; }
+  $("note").textContent = "Обновлено " + time(data.now) + " · отвечала модель: " + (data.model || "ещё никакая")
+    + " · запасной ИИ: " + (data.backup ? "есть" : "нет") + " · рисунки: " + (data.draw ? "настроены" : "нет");
+  $("body").hidden = false;
+}
+async function load() {
+  clearTimeout(timer);
+  if (!key) { $("note").textContent = "Нужна ссылка: напиши боту в личку /panel."; return; }
+  try {
+    const response = await fetch("/api/panel", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({key})});
+    if (response.status === 401) { $("dot").classList.remove("live"); $("body").hidden = true; $("note").textContent = "Ссылка устарела. Напиши боту в личку /panel и открой новую."; return; }
+    if (!response.ok) throw new Error();
+    const fresh = await response.json();
+    if (data && fresh.started !== data.started) newest = 0;
+    data = fresh; $("dot").classList.add("live"); draw();
+  } catch (e) { $("dot").classList.remove("live"); $("note").textContent = "Нет связи с ботом, пробую ещё."; }
+  if (!document.hidden) timer = setTimeout(load, 5000);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+window.addEventListener("hashchange", () => location.reload());
+drawFilters(); load();
+</script>
+</body>
+</html>
